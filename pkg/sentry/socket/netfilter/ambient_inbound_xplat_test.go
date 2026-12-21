@@ -23,6 +23,7 @@ import (
 	"z.gfire.dev/gvx/pkg/tcpip/link/channel"
 	"z.gfire.dev/gvx/pkg/tcpip/link/loopback"
 	"z.gfire.dev/gvx/pkg/tcpip/network/ipv4"
+	"z.gfire.dev/gvx/pkg/tcpip/network/ipv6"
 	"z.gfire.dev/gvx/pkg/tcpip/stack"
 	"z.gfire.dev/gvx/pkg/tcpip/transport/tcp"
 	"z.gfire.dev/gvx/pkg/waiter"
@@ -58,7 +59,7 @@ var (
 func newAmbientPodStack(t *testing.T, withLocalRoute bool) (*stack.Stack, *channel.Endpoint) {
 	t.Helper()
 	s := stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol},
 		HandleLocal:        true,
 	})
@@ -256,5 +257,84 @@ func TestLoopedPacketKeepsItsConnection(t *testing.T) {
 	}
 	if got, err := c.GetRemoteAddress(); err != nil || got.Addr != service || got.Port != servicePort {
 		t.Errorf("GetRemoteAddress = (%+v, %v), want %s:%d", got, err, service, servicePort)
+	}
+}
+
+// ztunnel listens for the outbound traffic of the pod on a dual-stack socket,
+// [::]:15001, to which nat OUTPUT redirects it, and asks SOL_IP
+// SO_ORIGINAL_DST where the app was going. The redirected IPv4 connection
+// arrives on the IPv6 socket, as on Linux.
+func TestRedirectedConnectionOnADualStackListenerHasItsOriginalDst(t *testing.T) {
+	s, _ := newAmbientPodStack(t, false /* withLocalRoute */)
+	service := tcpip.AddrFrom4([4]byte{10, 43, 0, 1})
+	const servicePort, ztunnelPort = 443, 15001
+
+	it := s.IPTables()
+	filter := stack.EmptyFilter4()
+	filter.Dst, filter.DstMask = service, tcpip.AddrFrom4([4]byte{255, 255, 255, 255})
+	nat := insertChainRules(it.GetTable(stack.NATID, false), stack.Output, []stack.Rule{{
+		Filter: filter,
+		Target: &stack.RedirectTarget{Port: ztunnelPort, NetworkProtocol: ipv4.ProtocolNumber},
+	}})
+	it.ForceReplaceTable(stack.NATID, nat, false)
+
+	lwq := new(waiter.Queue)
+	l, err := s.NewEndpoint(tcp.ProtocolNumber, ipv6.ProtocolNumber, lwq)
+	if err != nil {
+		t.Fatalf("NewEndpoint: %s", err)
+	}
+	defer l.Close()
+	le, lch := waiter.NewChannelEntry(waiter.ReadableEvents)
+	lwq.EventRegister(&le)
+	defer lwq.EventUnregister(&le)
+	if err := l.Bind(tcpip.FullAddress{Port: ztunnelPort}); err != nil {
+		t.Fatalf("Bind: %s", err)
+	}
+	if err := l.Listen(1); err != nil {
+		t.Fatalf("Listen: %s", err)
+	}
+
+	wq := new(waiter.Queue)
+	c, err := s.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, wq)
+	if err != nil {
+		t.Fatalf("NewEndpoint: %s", err)
+	}
+	defer c.Close()
+	we, ch := waiter.NewChannelEntry(waiter.WritableEvents)
+	wq.EventRegister(&we)
+	defer wq.EventUnregister(&we)
+	if err := c.Connect(tcpip.FullAddress{Addr: service, Port: servicePort}); err != nil {
+		if _, ok := err.(*tcpip.ErrConnectStarted); !ok {
+			t.Fatalf("Connect: %s", err)
+		}
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatal("connect to the service address timed out")
+		}
+		if err := c.LastError(); err != nil {
+			t.Fatalf("connect to the service address: %s", err)
+		}
+	}
+
+	a, _, err := l.Accept(nil)
+	if _, ok := err.(*tcpip.ErrWouldBlock); ok {
+		select {
+		case <-lch:
+		case <-time.After(3 * time.Second):
+			t.Fatal("ztunnel did not get the redirected connection")
+		}
+		a, _, err = l.Accept(nil)
+	}
+	if err != nil {
+		t.Fatalf("Accept: %s", err)
+	}
+	defer a.Close()
+	var dst tcpip.OriginalDestinationOption
+	if err := a.GetSockOpt(&dst); err != nil {
+		t.Fatalf("GetSockOpt(OriginalDestinationOption): %s", err)
+	}
+	if dst.Addr != service || dst.Port != servicePort {
+		t.Errorf("original destination = %s:%d, want %s:%d", dst.Addr, dst.Port, service, servicePort)
 	}
 }
