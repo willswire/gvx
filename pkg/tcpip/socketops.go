@@ -287,6 +287,12 @@ type SocketOptions struct {
 	// +checkatomic
 	mark atomicbitops.Uint32
 
+	// transparentEnabled is IP_TRANSPARENT or IPV6_TRANSPARENT. See
+	// socketops_transparent_xplat.go.
+	//
+	// +checkatomic
+	transparentEnabled atomicbitops.Uint32
+
 	mu sync.Mutex `state:"nosave"`
 
 	// linger determines the amount of time the socket should linger before

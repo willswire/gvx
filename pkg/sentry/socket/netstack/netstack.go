@@ -1469,6 +1469,9 @@ func (s *sock) getSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, outPt
 	}
 
 	switch name {
+	case linux.IPV6_TRANSPARENT:
+		return getSockOptTransparent(ep, outLen)
+
 	case linux.IPV6_CHECKSUM:
 		if outLen < sizeOfInt32 {
 			return nil, syserr.ErrInvalidArgument
@@ -1812,6 +1815,9 @@ func (s *sock) getSockOptIP(t *kernel.Task, ep commonEndpoint, name int, outPtr 
 
 		v := primitive.Int32(boolToInt32(ep.SocketOptions().GetReceiveOriginalDstAddress()))
 		return &v, nil
+
+	case linux.IP_TRANSPARENT:
+		return getSockOptTransparent(ep, outLen)
 
 	case linux.SO_ORIGINAL_DST:
 		if outLen < linux.SockAddrInetSize {
@@ -2491,6 +2497,9 @@ func (s *sock) setSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, optVa
 	}
 
 	switch name {
+	case linux.IPV6_TRANSPARENT:
+		return setSockOptTransparent(t, ep, optVal)
+
 	case linux.IPV6_CHECKSUM:
 		if len(optVal) < sizeOfInt32 {
 			return syserr.ErrInvalidArgument
@@ -2678,7 +2687,6 @@ func (s *sock) setSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, optVa
 		linux.IPV6_2292DSTOPTS,
 		linux.IPV6_FLOWINFO,
 		linux.IPV6_RECVPATHMTU,
-		linux.IPV6_TRANSPARENT,
 		linux.IPV6_FREEBIND,
 		linux.IPV6_HOPOPTS,
 		linux.IPV6_RTHDRDSTOPTS,
@@ -2920,6 +2928,9 @@ func (s *sock) setSockOptIP(t *kernel.Task, ep commonEndpoint, name int, optVal 
 		ep.SocketOptions().SetHeaderIncluded(v != 0)
 		return nil
 
+	case linux.IP_TRANSPARENT:
+		return setSockOptTransparent(t, ep, optVal)
+
 	case linux.IP_RECVORIGDSTADDR:
 		if len(optVal) == 0 {
 			return nil
@@ -2976,7 +2987,6 @@ func (s *sock) setSockOptIP(t *kernel.Task, ep commonEndpoint, name int, optVal 
 		linux.IP_ROUTER_ALERT,
 		linux.IP_FREEBIND,
 		linux.IP_PASSSEC,
-		linux.IP_TRANSPARENT,
 		linux.IP_MINTTL,
 		linux.IP_NODEFRAG,
 		linux.IP_BIND_ADDRESS_NO_PORT,

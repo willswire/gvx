@@ -915,6 +915,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
 	if err := addIPHeader(r.LocalAddress(), dstAddr, pkt, params, nil /* extensionHeaders */); err != nil {
 		return err
 	}
+	mark := pkt.Mark
 
 	stk := e.protocol.stack
 	// iptables filtering. All packets that reach here are locally generated.
@@ -939,9 +940,12 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
 	// We should do this for every packet, rather than only DNATted packets, but
 	// removing this check short circuits broadcasts before they are sent out to
 	// other hosts.
-	if netHeader := header.IPv6(pkt.NetworkHeader().Slice()); dstAddr != netHeader.DestinationAddress() {
+	//
+	// A new mark also routes the packet again, as ip6t_mangle_out() calls
+	// ip6_route_me_harder() for it: a mark rule can select another table.
+	if netHeader := header.IPv6(pkt.NetworkHeader().Slice()); dstAddr != netHeader.DestinationAddress() || pkt.Mark != mark {
 		newDstAddr := netHeader.DestinationAddress()
-		if ep := e.protocol.findEndpointWithAddress(newDstAddr); ep != nil {
+		if ep := e.protocol.findEndpointWithAddress(newDstAddr); dstAddr != newDstAddr && ep != nil {
 			// Since we rewrote the packet but it is being routed back to us, we
 			// can safely assume the checksum is valid.
 			ep.handleLocalPacket(pkt, true /* canSkipRXChecksum */)
@@ -951,7 +955,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
 		// Find a new route for the rewritten destination, like Linux
 		// ip6_route_me_harder. As there, the packet's source address does not
 		// restrict the route and is left unchanged.
-		newRoute, err := stk.FindRoute(0 /* nic id */, netip.Addr{} /* localAddr */, newDstAddr, ProtocolNumber, false /* multicastLoop */)
+		newRoute, err := stk.FindRouteFlow(stack.RouteFlow{Mark: pkt.Mark}, 0 /* nic id */, netip.Addr{} /* localAddr */, newDstAddr, ProtocolNumber, false /* multicastLoop */)
 		if err != nil {
 			e.stats.ip.OutgoingPacketErrors.Increment()
 			return err // Drop the packet
@@ -1323,6 +1327,8 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
 				return
 			}
 		}
+	} else if !e.loopbackPrerouting(pkt) {
+		return
 	}
 
 	// CheckPrerouting can modify the backing storage of the packet, so refresh
@@ -1331,9 +1337,9 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
 	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */)
 }
 
-// handleLocalPacket is like HandlePacket except it does not perform the
-// prerouting iptables hook or check for loopback traffic that originated from
-// outside of the netstack (i.e. martian loopback packets).
+// handleLocalPacket is like HandlePacket except it does not check for loopback
+// traffic that originated from outside of the netstack (i.e. martian loopback
+// packets).
 func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum bool) {
 	stats := e.stats.ip
 	stats.PacketsReceived.Increment()
@@ -1353,11 +1359,14 @@ func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum 
 		return
 	}
 	defer hView.Release()
-	h := header.IPv6(hView.AsSlice())
-
-	if !checkV4Mapped(h, stats) {
+	if !checkV4Mapped(header.IPv6(hView.AsSlice()), stats) {
 		return
 	}
+	if !e.loopbackPrerouting(pkt) {
+		return
+	}
+	// The hooks can modify the backing storage of the packet.
+	h := header.IPv6(pkt.NetworkHeader().Slice())
 
 	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */)
 }
@@ -1566,6 +1575,10 @@ func (e *endpoint) handleValidatedPacket(h header.IPv6, pkt *stack.PacketBuffer,
 		e.deliverPacketLocally(h, pkt, inNICName)
 	} else if owner := e.ownerOfOtherNICAddress(dstAddr); owner != nil {
 		e.deliverForOtherNIC(h, pkt)
+	} else if e.protocol.stack.IsLocalRouteDestination(stack.RouteFlow{Mark: pkt.Mark, InputNIC: e.nic.ID(), Source: h.SourceAddress()}, dstAddr, ProtocolNumber) {
+		// A local route claims the destination for this host.
+		pkt.NetworkPacketInfo.LocalAddressTemporary = true
+		e.deliverPacketLocally(h, pkt, inNICName)
 	} else if e.Forwarding() {
 		e.handleForwardingError(e.forwardUnicastPacket(pkt))
 	} else {
