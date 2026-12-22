@@ -1100,6 +1100,7 @@ func (so *SocketOptions) StateFields() []string {
 		"rcvlowat",
 		"experimentOptionValue",
 		"mark",
+		"transparentEnabled",
 		"linger",
 	}
 }
@@ -1138,7 +1139,8 @@ func (so *SocketOptions) StateSave(stateSinkObject state.Sink) {
 	stateSinkObject.Save(26, &so.rcvlowat)
 	stateSinkObject.Save(27, &so.experimentOptionValue)
 	stateSinkObject.Save(28, &so.mark)
-	stateSinkObject.Save(29, &so.linger)
+	stateSinkObject.Save(29, &so.transparentEnabled)
+	stateSinkObject.Save(30, &so.linger)
 }
 
 func (so *SocketOptions) afterLoad(context.Context) {}
@@ -1174,7 +1176,8 @@ func (so *SocketOptions) StateLoad(ctx context.Context, stateSourceObject state.
 	stateSourceObject.Load(26, &so.rcvlowat)
 	stateSourceObject.Load(27, &so.experimentOptionValue)
 	stateSourceObject.Load(28, &so.mark)
-	stateSourceObject.Load(29, &so.linger)
+	stateSourceObject.Load(29, &so.transparentEnabled)
+	stateSourceObject.Load(30, &so.linger)
 }
 
 func (l *LocalSockError) StateTypeName() string {

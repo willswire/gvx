@@ -58,14 +58,14 @@ func (e *endpoint) shouldReplyARPRequest(pkt *stack.PacketBuffer, targetAddr, se
 		if e.protocol.stack.DropGratuitousARP(e.nic.ID()) {
 			return false
 		}
-		if e.nic.CheckLocalAddress(header.IPv4ProtocolNumber, targetAddr) {
+		if e.protocol.stack.CheckLocalAddressOnNIC(e.nic.ID(), header.IPv4ProtocolNumber, targetAddr) {
 			return true
 		}
 		stats.requestsReceivedUnknownTargetAddress.Increment()
 		e.handleGratuitousARPRequest(pkt, senderAddr, senderLinkAddr)
 		return false
 	}
-	if e.nic.CheckLocalAddress(header.IPv4ProtocolNumber, targetAddr) ||
+	if e.protocol.stack.CheckLocalAddressOnNIC(e.nic.ID(), header.IPv4ProtocolNumber, targetAddr) ||
 		e.protocol.stack.ProxyARPReply(e.nic.ID(), senderAddr, targetAddr) {
 		return true
 	}
